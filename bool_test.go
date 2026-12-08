@@ -545,7 +545,8 @@ func TestBoolAdditionalCoverage(t *testing.T) {
 			str      string
 			expected bool
 		}{
-			{"reflect_string_T", "T", false}, // В ReflectToBool нет "T", только "t"
+			{"reflect_string_T", "T", true}, // ReflectToBool и Bool согласованы
+			{"reflect_string_TRUE", "TRUE", true},
 			{"reflect_string_1", "1", true},
 			{"reflect_string_true", "true", true},
 			{"reflect_string_t", "t", true},

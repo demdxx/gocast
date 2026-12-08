@@ -63,7 +63,7 @@ func TryCopyStructContext(ctx context.Context, dst, src any, tags ...string) (er
 
 	// Check source type is map or struct, otherwise return error unsupported type
 	if srcVal.Kind() != reflect.Map && srcVal.Kind() != reflect.Struct {
-		return wrapError(ErrUnsupportedSourceType, destType.Name())
+		return wrapError(ErrUnsupportedSourceType, srcVal.Kind().String())
 	}
 
 	// Iterate over destination fields and set values from source
@@ -267,8 +267,11 @@ func ReflectStructFieldValue(st reflect.Value, names ...string) (any, error) {
 	structVal := reflectTarget(st)
 	structType := structVal.Type()
 	for _, name := range names {
-		if _, ok := structType.FieldByName(name); ok {
-			return structVal.FieldByName(name).Interface(), nil
+		if sf, ok := structType.FieldByName(name); ok {
+			// FieldByIndexErr does not panic on nil embedded pointers
+			if field, err := structVal.FieldByIndexErr(sf.Index); err == nil && field.CanInterface() {
+				return field.Interface(), nil
+			}
 		}
 	}
 	return nil, wrapError(ErrStructFieldNameUndefined, strings.Join(names, ", "))

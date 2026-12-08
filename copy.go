@@ -22,7 +22,7 @@ func TryCopy[T any](src T) (T, error) {
 	}
 
 	// Use a visited map to handle circular references
-	visited := make(map[uintptr]reflect.Value)
+	visited := make(map[visitKey]reflect.Value)
 
 	err := deepCopy(srcValue, reflect.ValueOf(&dst).Elem(), visited)
 	if err != nil {
@@ -45,8 +45,11 @@ func Copy[T any](src T) T {
 
 // TryAnyCopy creates a deep copy of the provided value using reflection.
 func TryAnyCopy(src any) (any, error) {
+	if src == nil {
+		return nil, nil
+	}
 	// Use a visited map to handle circular references
-	visited := make(map[uintptr]reflect.Value)
+	visited := make(map[visitKey]reflect.Value)
 
 	dst := reflect.New(reflect.TypeOf(src)).Elem()
 	err := deepCopy(reflect.ValueOf(src), dst, visited)
@@ -64,6 +67,14 @@ func AnyCopy(src any) any {
 		panic(err)
 	}
 	return dst
+}
+
+// visitKey identifies an already copied pointer. The type is part of the key
+// because a pointer to a struct and a pointer to its first field share the
+// same address.
+type visitKey struct {
+	ptr uintptr
+	typ reflect.Type
 }
 
 // CopyWithOptions allows copying with custom options
@@ -88,7 +99,7 @@ func TryCopyWithOptions[T any](src T, opts CopyOptions) (T, error) {
 	}
 
 	// Use a visited map to handle circular references
-	visited := make(map[uintptr]reflect.Value)
+	visited := make(map[visitKey]reflect.Value)
 
 	err := deepCopyWithOptions(srcValue, reflect.ValueOf(&dst).Elem(), visited, opts, 0)
 	if err != nil {
@@ -98,7 +109,7 @@ func TryCopyWithOptions[T any](src T, opts CopyOptions) (T, error) {
 	return dst, nil
 }
 
-func deepCopy(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
+func deepCopy(src, dst reflect.Value, visited map[visitKey]reflect.Value) error {
 	// Handle nil or invalid source values
 	if !src.IsValid() {
 		return nil
@@ -152,7 +163,7 @@ func deepCopy(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
 	return nil
 }
 
-func deepCopyWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Value, opts CopyOptions, depth int) error {
+func deepCopyWithOptions(src, dst reflect.Value, visited map[visitKey]reflect.Value, opts CopyOptions, depth int) error {
 	// Check max depth
 	if opts.MaxDepth > 0 && depth >= opts.MaxDepth {
 		if dst.CanSet() {
@@ -208,13 +219,13 @@ func deepCopyWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Val
 	return nil
 }
 
-func copyPointer(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
+func copyPointer(src, dst reflect.Value, visited map[visitKey]reflect.Value) error {
 	if src.IsNil() {
 		return nil
 	}
 
 	// Check for circular references
-	ptr := src.Pointer()
+	ptr := visitKey{ptr: src.Pointer(), typ: src.Type()}
 	if existingDst, ok := visited[ptr]; ok {
 		if dst.CanSet() {
 			dst.Set(existingDst)
@@ -235,12 +246,12 @@ func copyPointer(src, dst reflect.Value, visited map[uintptr]reflect.Value) erro
 	return deepCopy(src.Elem(), newPtr.Elem(), visited)
 }
 
-func copyPointerWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Value, opts CopyOptions, depth int) error {
+func copyPointerWithOptions(src, dst reflect.Value, visited map[visitKey]reflect.Value, opts CopyOptions, depth int) error {
 	if src.IsNil() {
 		return nil
 	}
 
-	ptr := src.Pointer()
+	ptr := visitKey{ptr: src.Pointer(), typ: src.Type()}
 	if existingDst, ok := visited[ptr]; ok {
 		if opts.IgnoreCircularRefs {
 			return nil
@@ -260,19 +271,31 @@ func copyPointerWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.
 	return deepCopyWithOptions(src.Elem(), newPtr.Elem(), visited, opts, depth+1)
 }
 
-func copyStruct(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
+func copyStruct(src, dst reflect.Value, visited map[visitKey]reflect.Value) error {
+	// Shallow-copy the whole struct first so unexported fields (which can't be
+	// set individually) are preserved, then deep-copy the exported ones.
+	if dst.CanSet() && src.CanInterface() {
+		dst.Set(src)
+	}
 	for i := 0; i < src.NumField(); i++ {
-		if !dst.Field(i).CanSet() {
-			continue // Skip unexported fields
+		df := dst.Field(i)
+		if !df.CanSet() {
+			continue // Unexported fields are kept by the shallow copy above
 		}
-		if err := deepCopy(src.Field(i), dst.Field(i), visited); err != nil {
+		df.Set(reflect.Zero(df.Type())) // drop the shallow-copied reference
+		if err := deepCopy(src.Field(i), df, visited); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copyStructWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Value, opts CopyOptions, depth int) error {
+func copyStructWithOptions(src, dst reflect.Value, visited map[visitKey]reflect.Value, opts CopyOptions, depth int) error {
+	// Unexported fields can't be set individually: keep them via a shallow copy
+	// of the whole struct unless the caller asked to ignore them.
+	if !opts.IgnoreUnexportedFields && dst.CanSet() && src.CanInterface() {
+		dst.Set(src)
+	}
 	for i := 0; i < src.NumField(); i++ {
 		field := src.Type().Field(i)
 
@@ -281,18 +304,20 @@ func copyStructWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.V
 			continue
 		}
 
-		if !dst.Field(i).CanSet() {
+		df := dst.Field(i)
+		if !df.CanSet() {
 			continue
 		}
+		df.Set(reflect.Zero(df.Type())) // drop the shallow-copied reference
 
-		if err := deepCopyWithOptions(src.Field(i), dst.Field(i), visited, opts, depth+1); err != nil {
+		if err := deepCopyWithOptions(src.Field(i), df, visited, opts, depth+1); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copySlice(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
+func copySlice(src, dst reflect.Value, visited map[visitKey]reflect.Value) error {
 	if src.IsNil() {
 		return nil
 	}
@@ -308,7 +333,7 @@ func copySlice(src, dst reflect.Value, visited map[uintptr]reflect.Value) error 
 	return nil
 }
 
-func copySliceWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Value, opts CopyOptions, depth int) error {
+func copySliceWithOptions(src, dst reflect.Value, visited map[visitKey]reflect.Value, opts CopyOptions, depth int) error {
 	if src.IsNil() {
 		return nil
 	}
@@ -324,7 +349,7 @@ func copySliceWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Va
 	return nil
 }
 
-func copyArray(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
+func copyArray(src, dst reflect.Value, visited map[visitKey]reflect.Value) error {
 	for i := 0; i < src.Len(); i++ {
 		if err := deepCopy(src.Index(i), dst.Index(i), visited); err != nil {
 			return err
@@ -333,7 +358,7 @@ func copyArray(src, dst reflect.Value, visited map[uintptr]reflect.Value) error 
 	return nil
 }
 
-func copyArrayWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Value, opts CopyOptions, depth int) error {
+func copyArrayWithOptions(src, dst reflect.Value, visited map[visitKey]reflect.Value, opts CopyOptions, depth int) error {
 	for i := 0; i < src.Len(); i++ {
 		if err := deepCopyWithOptions(src.Index(i), dst.Index(i), visited, opts, depth+1); err != nil {
 			return err
@@ -342,7 +367,7 @@ func copyArrayWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Va
 	return nil
 }
 
-func copyMap(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
+func copyMap(src, dst reflect.Value, visited map[visitKey]reflect.Value) error {
 	if src.IsNil() {
 		return nil
 	}
@@ -370,7 +395,7 @@ func copyMap(src, dst reflect.Value, visited map[uintptr]reflect.Value) error {
 	return nil
 }
 
-func copyMapWithOptions(src, dst reflect.Value, visited map[uintptr]reflect.Value, opts CopyOptions, depth int) error {
+func copyMapWithOptions(src, dst reflect.Value, visited map[visitKey]reflect.Value, opts CopyOptions, depth int) error {
 	if src.IsNil() {
 		return nil
 	}
