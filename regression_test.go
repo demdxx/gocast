@@ -243,10 +243,17 @@ func TestRegressionAnySliceIntoShortArray(t *testing.T) {
 }
 
 func TestRegressionNumberNoAllocs(t *testing.T) {
-	bs := []byte("12345")
-	n := int64(100500)
-	s := "12345"
+	// Box the arguments up front: whether the compiler keeps the caller's
+	// interface box on the stack depends on the Go version. This test checks
+	// that the conversion itself does not allocate.
+	var (
+		bs any = []byte("12345")
+		n  any = int64(100500)
+		s  any = "12345"
+		nb any = regBytes("12345")
+	)
 	allocs := testing.AllocsPerRun(100, func() {
+		_ = Int(nb)
 		_ = Int(bs)
 		_ = Int(n)
 		_ = Int(s)
