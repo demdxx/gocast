@@ -19,6 +19,8 @@ dynamic APIs — and must be coerced into concrete Go types without boilerplate.
 - **Struct mapping** — populate a struct from a map or another struct using struct-tag–driven field resolution (`json`, `field`, `sql`, …); per-type field metadata is cached
 - **Named types** — `type ID int64`, `type Name string`, `type Raw []byte` and pointers to them convert like their underlying types
 - **Map conversion** — convert structs and maps into typed `map[K]V` with optional recursive field processing
+- **Slice conversion** — convert typed slices, `[]any` and arrays element by element
+- **Fast paths** — builtin scalars, `[]any` and `map[string]any` (typical decoded JSON) are converted without reflection
 - **Struct walking** — `StructWalk` visits every field recursively with full path tracking
 - **Custom types** — implement `CastSetter` for full control over how a type is populated
 
@@ -108,7 +110,8 @@ gocast.Float64(src)
   `Slice` and `Map` conversions do not check the range: like a Go conversion,
   they wrap around (`Int8(300) == 44`).
 - Named numeric, string and byte-slice types and pointers to them are supported:
-  `Int(MyInt(5))`, `Int(MyStr("5"))`, `Cast[MyInt]("7")`.
+  `Int(MyInt(5))`, `Int(MyStr("5"))`, `Cast[MyInt]("7")`. A nil pointer converts
+  to `0`.
 
 ### Strings
 
@@ -258,6 +261,25 @@ m2 := gocast.Map[string, string](map[int]int{1: 2})
 // map[string]string{"1": "2"}
 ```
 
+## Slice Conversion
+
+```go
+// Typed slice → typed slice
+ids := gocast.Slice[int]([]string{"1", "2", "3"})       // []int{1, 2, 3}
+strs, err := gocast.TrySlice[string]([]int{1, 2})       // []string{"1", "2"}, nil
+
+// Any slice or array (e.g. []any from JSON) → typed slice
+nums, err := gocast.TryAnySlice[float64]([]any{1, "2.5", true}) // []float64{1, 2.5, 1}, nil
+
+// Into an existing slice or array
+var dst []int
+err = gocast.TryToAnySlice(&dst, []any{"4", 5})         // dst == []int{4, 5}
+```
+
+On error, `TryAnySlice` and `AnySlice` return the slice with the elements
+converted so far and zero values after them. Destination elements that implement
+`CastSetter` are filled through it.
+
 ## Struct Walking
 
 `StructWalk` visits every exported field recursively. It is useful for populating
@@ -353,29 +375,45 @@ errors.Is(err, gocast.ErrCopyUnsupportedType) // true
 
 ## Benchmarks
 
+Conversions between builtin scalars (`string`, `[]byte`, `bool`, ints, uints,
+floats), into `any`, from `[]any` and from `map[K]any` skip reflection; named types,
+`CastSetter`, structs and other kinds use the reflection path with the same results.
+
 ```
 goos: darwin / goarch: arm64 / cpu: Apple M2 Ultra
 
-BenchmarkBool-24                            3.44 ns/op      0 B/op   0 allocs/op
-BenchmarkToFloat-24                        11.91 ns/op      0 B/op   0 allocs/op
-BenchmarkToInt-24                          14.64 ns/op      0 B/op   0 allocs/op
-BenchmarkToString-24                        1.99 ns/op      0 B/op   0 allocs/op
-BenchmarkIsEmpty-24                         2.68 ns/op      0 B/op   0 allocs/op
+BenchmarkBool-24                                   3.44 ns/op      0 B/op   0 allocs/op
+BenchmarkToFloat-24                               11.91 ns/op      0 B/op   0 allocs/op
+BenchmarkToInt-24                                 14.64 ns/op      0 B/op   0 allocs/op
+BenchmarkToString-24                               1.99 ns/op      0 B/op   0 allocs/op
+BenchmarkIsEmpty-24                                2.68 ns/op      0 B/op   0 allocs/op
 
-BenchmarkCopy/simple_int-24                 9.01 ns/op      8 B/op   1 allocs/op
-BenchmarkCopy/simple_string-24             37.06 ns/op     32 B/op   2 allocs/op
-BenchmarkCopy/simple_struct-24             89.85 ns/op     48 B/op   2 allocs/op
-BenchmarkCopy/complex_struct-24           757.4  ns/op    632 B/op  18 allocs/op
-BenchmarkCopy/slice-24                    195.6  ns/op    152 B/op   4 allocs/op
-BenchmarkCopy/map-24                      621.2  ns/op    504 B/op  23 allocs/op
+BenchmarkTryCastBasic/string_to_int-24            20.61 ns/op      0 B/op   0 allocs/op
+BenchmarkTryCastBasic/int_to_string-24            18.57 ns/op      5 B/op   1 allocs/op
+BenchmarkTryCastBasic/any_to_float64-24            6.61 ns/op      0 B/op   0 allocs/op
 
-BenchmarkCopyStructFromMap-24             394.8  ns/op    168 B/op   5 allocs/op
-BenchmarkGetSetFieldValue/get-24           43.76 ns/op     16 B/op   1 allocs/op
-BenchmarkGetSetFieldValue/set-24           99.28 ns/op     32 B/op   2 allocs/op
+BenchmarkTryAnySlice/any_to_int-24               116.8  ns/op    104 B/op   2 allocs/op
+BenchmarkTryAnySlice/any_to_string-24            155.6  ns/op    184 B/op   2 allocs/op
+BenchmarkTryAnySlice/strings_to_int-24           169.7  ns/op    104 B/op   2 allocs/op
 
-BenchmarkParseTimeLayouts/RFC3339-24       27.93 ns/op      0 B/op   0 allocs/op
-BenchmarkParseTimeLayouts/2006-01-02-24    52.44 ns/op      0 B/op   0 allocs/op
-BenchmarkParseTimeLayouts/2006/01/02_15:04:05-24  84.28 ns/op  0 B/op  0 allocs/op
+BenchmarkTryMap/map_string_any_to_string_any-24  223.9  ns/op    336 B/op   2 allocs/op
+BenchmarkTryMap/map_any_to_string_string-24      278.1  ns/op    339 B/op   3 allocs/op
+BenchmarkTryMap/struct_to_string_any-24         1249    ns/op   1464 B/op  20 allocs/op
+
+BenchmarkCopy/simple_int-24                        9.01 ns/op      8 B/op   1 allocs/op
+BenchmarkCopy/simple_string-24                    37.06 ns/op     32 B/op   2 allocs/op
+BenchmarkCopy/simple_struct-24                    89.85 ns/op     48 B/op   2 allocs/op
+BenchmarkCopy/complex_struct-24                  757.4  ns/op    632 B/op  18 allocs/op
+BenchmarkCopy/slice-24                           195.6  ns/op    152 B/op   4 allocs/op
+BenchmarkCopy/map-24                             621.2  ns/op    504 B/op  23 allocs/op
+
+BenchmarkCopyStructFromMap-24                    394.8  ns/op    168 B/op   5 allocs/op
+BenchmarkGetSetFieldValue/get-24                  43.76 ns/op     16 B/op   1 allocs/op
+BenchmarkGetSetFieldValue/set-24                  99.28 ns/op     32 B/op   2 allocs/op
+
+BenchmarkParseTimeLayouts/RFC3339-24              27.93 ns/op      0 B/op   0 allocs/op
+BenchmarkParseTimeLayouts/2006-01-02-24           52.44 ns/op      0 B/op   0 allocs/op
+BenchmarkParseTimeLayouts/2006/01/02_15:04:05-24  84.28 ns/op      0 B/op   0 allocs/op
 ```
 
 Run benchmarks locally:
@@ -429,6 +467,16 @@ func CopyMap[K comparable, V any](src map[K]V) map[K]V
 
 func TryAnyCopy(src any) (any, error)
 func AnyCopy(src any) any
+```
+
+### Slices
+
+```go
+func TrySlice[R, S any](src []S, tags ...string) ([]R, error)
+func Slice[R, S any](src []S, tags ...string) []R
+func TryAnySlice[R any](src any, tags ...string) ([]R, error)
+func AnySlice[R any](src any, tags ...string) []R
+func TryToAnySlice(dst, src any, tags ...string) error
 ```
 
 ### Struct & Map
