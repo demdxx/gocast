@@ -16,7 +16,8 @@ dynamic APIs — and must be coerced into concrete Go types without boilerplate.
 
 - **Universal type casting** — `Cast[T]`, `TryCast[T]`, `Number[T]`, `Str`, `Bool` and their `Context` / `Try` variants
 - **Deep copy** — circular-reference–safe `TryCopy`, `Copy`; advanced `TryCopyWithOptions` with depth and field-filter controls
-- **Struct mapping** — populate a struct from a map or another struct using struct-tag–driven field resolution (`json`, `field`, `sql`, …)
+- **Struct mapping** — populate a struct from a map or another struct using struct-tag–driven field resolution (`json`, `field`, `sql`, …); per-type field metadata is cached
+- **Named types** — `type ID int64`, `type Name string`, `type Raw []byte` and pointers to them convert like their underlying types
 - **Map conversion** — convert structs and maps into typed `map[K]V` with optional recursive field processing
 - **Struct walking** — `StructWalk` visits every field recursively with full path tracking
 - **Custom types** — implement `CastSetter` for full control over how a type is populated
@@ -37,6 +38,7 @@ import gocast "github.com/demdxx/gocast/v2"
 // String conversion
 gocast.Str(8)                    // "8"
 gocast.Str(8.31)                 // "8.31"
+gocast.Str(1234567.0)            // "1234567" (exponent only below 1e-6 and from 1e21)
 gocast.Str([]byte("hello"))      // "hello"
 gocast.Str(nil)                  // ""
 
@@ -45,6 +47,9 @@ gocast.Number[int](8.31)         // 8
 gocast.Number[int]("8")          // 8
 gocast.Number[int](true)         // 1
 gocast.Number[float32]("2.12")   // 2.12
+gocast.Number[int8](300)         // 44 (wraps around like a Go conversion)
+
+n, err := gocast.TryNumber[int8](300) // 44, error wrapping strconv.ErrRange
 
 // Generic cast (handles struct ↔ map conversions too)
 var v any = 8
@@ -87,6 +92,58 @@ gocast.Int(src)
 gocast.Int64(src)
 gocast.Float64(src)
 ```
+
+### Numbers
+
+- Strings are parsed with the bit size and sign of the target type:
+  `TryNumber[int8]("300")` returns an error wrapping `strconv.ErrRange`, and a
+  negative string for an unsigned target is a syntax error. Strings with a
+  fraction or exponent (`"12.5"`, `"1e3"`) are accepted for integer targets and
+  truncated.
+- `TryNumber` also reports integer and float values that do not fit into the
+  target type (`300` → `int8`, `-1` → `uint`, NaN or ±Inf → any integer,
+  `1e300` → `float32`). The returned value is the same as `Number` would return.
+  The fractional part of a float is dropped without an error (`127.9` → `127`).
+- `Number`, `Int*`, `Uint*`, `Float*`, and the generic `Cast`, `TryCast`, `To`,
+  `Slice` and `Map` conversions do not check the range: like a Go conversion,
+  they wrap around (`Int8(300) == 44`).
+- Named numeric, string and byte-slice types and pointers to them are supported:
+  `Int(MyInt(5))`, `Int(MyStr("5"))`, `Cast[MyInt]("7")`.
+
+### Strings
+
+Floats are formatted with the shortest representation that round-trips. Plain
+decimal notation is used, and exponent notation only below `1e-6` and from
+`1e21`, as in `encoding/json`. Named float types are formatted the same way unless
+they implement `fmt.Stringer`, `error` or `fmt.Formatter`.
+
+```go
+gocast.Str(1234567.0)       // "1234567"
+gocast.Str(float32(0.1))    // "0.1"
+gocast.Str(1.5e-7)          // "1.5e-7"
+gocast.Str(1e21)            // "1e+21"
+```
+
+### Booleans
+
+`Bool` returns `true` for `"1"`, `"t"`, `"T"` and `"true"` in any case, for
+non-zero numbers and for non-empty slices and maps.
+
+### Time
+
+`ParseTime` tries the RFC 1123, RFC 3339, Unix/Ruby date, RFC 822/850 layouts and
+`2006-01-02`, `2006-01-02 15:04:05`, `2006/01/02`, `2006/01/02 15:04:05`. It checks only
+the layouts that match the shape of the input first, so common formats parse without
+allocations. Custom layouts can be passed explicitly:
+
+```go
+t, err := gocast.ParseTime("2024-01-02")
+t, err  = gocast.ParseTime("02.01.2024", "02.01.2006")
+```
+
+`time.Time` and `*time.Time` destinations (struct fields, `TryCast[time.Time]`) accept
+strings in these layouts, `time.Time` values and Unix seconds as any integer type,
+float (fractional seconds) or `json.Number`.
 
 ## Deep Copy
 
@@ -151,6 +208,22 @@ err := gocast.TryCopyStruct(&u, map[string]any{"id": 19, "email": "user@example.
 // Or use the generic helper
 u, err := gocast.Struct[User](map[string]any{"id": 19, "email": "user@example.com"}, "json")
 ```
+
+Field resolution rules:
+
+- The first element of `tags` is a comma-separated list of tag names (`"json"`,
+  `"db,json"`); the first non-empty tag wins. An empty tag name means the default
+  list `field, schema, sql, json, xml, yaml`. Only the first `tags` element names
+  the fields; the whole list is passed down to nested conversions.
+- A field is looked up by its tag name first, then by its Go name.
+- A field tagged `"-"` (`json:"-"`) is skipped when copying into a struct and is
+  not emitted by `Map`, `ToMap` and `StructFieldNames`. Without tags, every field
+  is matched by its Go name.
+- Source maps can have `string`, named string, `any` or other key types; non-string
+  keys are matched by their string form (`map[int]any{1: …}` fills `json:"1"`).
+- Fields missing from the source are reset to their zero value, and unexported
+  fields are left untouched.
+- Field metadata is computed once per destination type and tag, and reused by later calls.
 
 ### Individual field access
 
@@ -269,6 +342,12 @@ Errors are wrapped and can be inspected with `errors.Is`:
 
 ```go
 _, err := gocast.TryCast[int](make(chan int))
+errors.Is(err, gocast.ErrUnsupportedNumericType) // true
+
+_, err = gocast.TryNumber[int8](300)
+errors.Is(err, strconv.ErrRange) // true
+
+_, err = gocast.TryCopy(make(chan int))
 errors.Is(err, gocast.ErrCopyUnsupportedType) // true
 ```
 
@@ -277,20 +356,26 @@ errors.Is(err, gocast.ErrCopyUnsupportedType) // true
 ```
 goos: darwin / goarch: arm64 / cpu: Apple M2 Ultra
 
-BenchmarkBool-24                  20453542     58.87 ns/op      0 B/op   0 allocs/op
-BenchmarkToFloat-24               10951923    107.0  ns/op      0 B/op   0 allocs/op
-BenchmarkToInt-24                  9870794    121.1  ns/op      0 B/op   0 allocs/op
-BenchmarkToString-24                836929   1622    ns/op      5 B/op   0 allocs/op
+BenchmarkBool-24                            3.44 ns/op      0 B/op   0 allocs/op
+BenchmarkToFloat-24                        11.91 ns/op      0 B/op   0 allocs/op
+BenchmarkToInt-24                          14.64 ns/op      0 B/op   0 allocs/op
+BenchmarkToString-24                        1.99 ns/op      0 B/op   0 allocs/op
+BenchmarkIsEmpty-24                         2.68 ns/op      0 B/op   0 allocs/op
 
-BenchmarkCopy/simple_int-24      100000000     10.03 ns/op      8 B/op   1 allocs/op
-BenchmarkCopy/simple_string-24    28639788     41.20 ns/op     32 B/op   2 allocs/op
-BenchmarkCopy/simple_struct-24    16650103     71.49 ns/op     48 B/op   2 allocs/op
-BenchmarkCopy/complex_struct-24    1796786    663.3  ns/op    632 B/op  18 allocs/op
-BenchmarkCopy/slice-24             5762702    205.5  ns/op    152 B/op   4 allocs/op
-BenchmarkCopy/map-24               1966965    607.1  ns/op    504 B/op  23 allocs/op
+BenchmarkCopy/simple_int-24                 9.01 ns/op      8 B/op   1 allocs/op
+BenchmarkCopy/simple_string-24             37.06 ns/op     32 B/op   2 allocs/op
+BenchmarkCopy/simple_struct-24             89.85 ns/op     48 B/op   2 allocs/op
+BenchmarkCopy/complex_struct-24           757.4  ns/op    632 B/op  18 allocs/op
+BenchmarkCopy/slice-24                    195.6  ns/op    152 B/op   4 allocs/op
+BenchmarkCopy/map-24                      621.2  ns/op    504 B/op  23 allocs/op
 
-BenchmarkIsEmpty-24               37383031     31.23 ns/op      0 B/op   0 allocs/op
-BenchmarkParseTime-24               374346   3130    ns/op    700 B/op  17 allocs/op
+BenchmarkCopyStructFromMap-24             394.8  ns/op    168 B/op   5 allocs/op
+BenchmarkGetSetFieldValue/get-24           43.76 ns/op     16 B/op   1 allocs/op
+BenchmarkGetSetFieldValue/set-24           99.28 ns/op     32 B/op   2 allocs/op
+
+BenchmarkParseTimeLayouts/RFC3339-24       27.93 ns/op      0 B/op   0 allocs/op
+BenchmarkParseTimeLayouts/2006-01-02-24    52.44 ns/op      0 B/op   0 allocs/op
+BenchmarkParseTimeLayouts/2006/01/02_15:04:05-24  84.28 ns/op  0 B/op  0 allocs/op
 ```
 
 Run benchmarks locally:
@@ -378,7 +463,7 @@ func IsStr(v any) bool
 func IsSlice(v any) bool
 func IsMap(v any) bool
 func IsStruct(v any) bool
-func ParseTime(v string) (time.Time, error)
+func ParseTime(tm string, tmFmt ...string) (time.Time, error)
 func Or[T comparable](vals ...T) T
 func IfThen[T any](cond bool, a, b T) T
 func Ptr[T any](v T) *T
@@ -392,6 +477,7 @@ var ErrInvalidParams                 = errors.New("invalid params")
 var ErrUnsupportedType               = errors.New("unsupported destination type")
 var ErrUnsupportedSourceType         = errors.New("unsupported source type")
 var ErrUnsettableValue               = errors.New("can't set value")
+var ErrUnsupportedNumericType        = errors.New("unsupported numeric type")
 var ErrStructFieldNameUndefined      = errors.New("struct field name undefined")
 var ErrStructFieldValueCantBeChanged = errors.New("struct field value cant be changed")
 var ErrCopyUnsupportedType           = errors.New("copy: unsupported type")
