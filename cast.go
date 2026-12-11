@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strconv"
 )
 
 // TryTo cast any input type into the target
@@ -213,6 +214,9 @@ func TryCastValue[R any, T any](v T, recursive bool, tags ...string) (R, error) 
 
 // TryCastValueContext source type into the target type
 func TryCastValueContext[R any, T any](ctx context.Context, v T, recursive bool, tags ...string) (R, error) {
+	if r, ok, err := castBasic[R](any(v)); ok {
+		return r, err
+	}
 	var (
 		rVal     R
 		val, err = TryToContext(ctx, v, rVal, tags...)
@@ -272,4 +276,108 @@ func CastRecursive[R any, T any](v T, tags ...string) R {
 func CastRecursiveContext[R any, T any](ctx context.Context, v T, tags ...string) R {
 	val, _ := TryCastRecursiveContext[R](ctx, v, tags...)
 	return val
+}
+
+// castBasic converts builtin scalar values (string, []byte, bool and the
+// numeric types) into a builtin scalar R without reflection. It gives the
+// same result as the reflection path: on error the zero value is returned.
+// ok is false when either side is not a builtin scalar type.
+func castBasic[R any](v any) (r R, ok bool, err error) {
+	if !isBuiltinScalar(v) {
+		return r, false, nil
+	}
+	switch p := any(&r).(type) {
+	case *string:
+		*p = builtinStr(v)
+	case *bool:
+		*p = Bool(v)
+	case *int:
+		*p, err = number[int](v, false)
+	case *int8:
+		*p, err = number[int8](v, false)
+	case *int16:
+		*p, err = number[int16](v, false)
+	case *int32:
+		*p, err = number[int32](v, false)
+	case *int64:
+		*p, err = number[int64](v, false)
+	case *uint:
+		*p, err = number[uint](v, false)
+	case *uint8:
+		*p, err = number[uint8](v, false)
+	case *uint16:
+		*p, err = number[uint16](v, false)
+	case *uint32:
+		*p, err = number[uint32](v, false)
+	case *uint64:
+		*p, err = number[uint64](v, false)
+	case *uintptr:
+		*p, err = number[uintptr](v, false)
+	case *float32:
+		*p, err = number[float32](v, false)
+	case *float64:
+		*p, err = number[float64](v, false)
+	default:
+		return r, false, nil
+	}
+	if err != nil {
+		var zero R
+		return zero, true, err
+	}
+	return r, true, nil
+}
+
+// builtinStr formats a builtin scalar like TryStr, without making v escape.
+func builtinStr(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case []byte:
+		return string(val)
+	case bool:
+		if val {
+			return "true"
+		}
+		return "false"
+	case int:
+		return strconv.FormatInt(int64(val), 10)
+	case int8:
+		return strconv.FormatInt(int64(val), 10)
+	case int16:
+		return strconv.FormatInt(int64(val), 10)
+	case int32:
+		return strconv.FormatInt(int64(val), 10)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case uint:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint64:
+		return strconv.FormatUint(val, 10)
+	case uintptr:
+		return strconv.FormatUint(uint64(val), 10)
+	case float32:
+		return formatFloat(float64(val), 32)
+	case float64:
+		return formatFloat(val, 64)
+	}
+	return ""
+}
+
+// isBuiltinScalar reports whether v holds a value of a builtin (unnamed)
+// scalar type, which has no methods such as String or CastSet.
+func isBuiltinScalar(v any) bool {
+	switch v.(type) {
+	case nil, string, []byte, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		float32, float64:
+		return true
+	}
+	return false
 }
