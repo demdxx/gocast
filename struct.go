@@ -21,7 +21,10 @@ package gocast
 
 import (
 	"context"
+	"encoding/json"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -354,16 +357,71 @@ func setFieldTimeValue(field reflect.Value, value any) (err error) {
 			s := reflectTarget(field)
 			s.Set(reflect.ValueOf(tm))
 		}
-	case int64:
-		s := reflectTarget(field)
-		s.Set(reflect.ValueOf(time.Unix(v, 0)))
-	case uint64:
-		s := reflectTarget(field)
-		s.Set(reflect.ValueOf(time.Unix(int64(v), 0)))
 	default:
-		err = wrapError(ErrUnsupportedType, field.String())
+		tm, ok, terr := timeFromNumber(value)
+		switch {
+		case !ok:
+			err = wrapError(ErrUnsupportedType, field.String())
+		case terr != nil:
+			err = terr
+		default:
+			s := reflectTarget(field)
+			s.Set(reflect.ValueOf(tm))
+		}
 	}
 	return err
+}
+
+// timeFromNumber converts Unix seconds given as any integer, float (with
+// fractional seconds) or json.Number into time. ok is false for other types.
+func timeFromNumber(value any) (tm time.Time, ok bool, err error) {
+	switch v := value.(type) {
+	case int:
+		return time.Unix(int64(v), 0), true, nil
+	case int8:
+		return time.Unix(int64(v), 0), true, nil
+	case int16:
+		return time.Unix(int64(v), 0), true, nil
+	case int32:
+		return time.Unix(int64(v), 0), true, nil
+	case int64:
+		return time.Unix(v, 0), true, nil
+	case uint:
+		return time.Unix(int64(v), 0), true, nil
+	case uint8:
+		return time.Unix(int64(v), 0), true, nil
+	case uint16:
+		return time.Unix(int64(v), 0), true, nil
+	case uint32:
+		return time.Unix(int64(v), 0), true, nil
+	case uint64:
+		return time.Unix(int64(v), 0), true, nil
+	case float32:
+		tm, err = timeFromFloat(float64(v))
+		return tm, true, err
+	case float64:
+		tm, err = timeFromFloat(v)
+		return tm, true, err
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return time.Unix(i, 0), true, nil
+		}
+		f, err := v.Float64()
+		if err != nil {
+			return time.Time{}, true, err
+		}
+		tm, err = timeFromFloat(f)
+		return tm, true, err
+	}
+	return time.Time{}, false, nil
+}
+
+func timeFromFloat(f float64) (time.Time, error) {
+	if !floatFitsInt(f, true, 64) { // also rejects NaN and Inf
+		return time.Time{}, rangeError("Unix", strconv.FormatFloat(f, 'g', -1, 64))
+	}
+	sec, frac := math.Modf(f)
+	return time.Unix(int64(sec), int64(math.Round(frac*1e9))), nil
 }
 
 // fieldNames returns the source keys a destination field is looked up by,

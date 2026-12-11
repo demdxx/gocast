@@ -16,8 +16,17 @@ type Numeric interface {
 		~float32 | ~float64
 }
 
-// TryNumber converts from types which could be numbers
+// TryNumber converts from types which could be numbers.
+// Integer and float sources that do not fit into R are converted as by
+// Number and reported with an error wrapping strconv.ErrRange. Float
+// sources are truncated towards zero without an error.
 func TryNumber[R Numeric](v any) (R, error) {
+	return number[R](v, true)
+}
+
+// number converts v into R. With strict set, values that do not fit into R
+// are reported with strconv.ErrRange; the result is the same either way.
+func number[R Numeric](v any, strict bool) (R, error) {
 	switch v := v.(type) {
 	case nil:
 		return R(0), nil
@@ -37,40 +46,129 @@ func TryNumber[R Numeric](v any) (R, error) {
 		}
 		return 0, nil
 	case int:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkInt(r, int64(v))
+		}
+		return r, nil
 	case int8:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkInt(r, int64(v))
+		}
+		return r, nil
 	case int16:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkInt(r, int64(v))
+		}
+		return r, nil
 	case int32:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkInt(r, int64(v))
+		}
+		return r, nil
 	case int64:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkInt(r, v)
+		}
+		return r, nil
 	case uint:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkUint(r, uint64(v))
+		}
+		return r, nil
 	case uint8:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkUint(r, uint64(v))
+		}
+		return r, nil
 	case uint16:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkUint(r, uint64(v))
+		}
+		return r, nil
 	case uint32:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkUint(r, uint64(v))
+		}
+		return r, nil
 	case uintptr:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkUint(r, uint64(v))
+		}
+		return r, nil
 	case uint64:
-		return R(v), nil
+		r := R(v)
+		if strict {
+			return r, checkUint(r, v)
+		}
+		return r, nil
 	case float32:
-		return R(v), nil
+		return fromFloat[R](float64(v), strict)
 	case float64:
-		return R(v), nil
+		return fromFloat[R](v, strict)
 	}
-	return namedNumber[R](v)
+	return namedNumber[R](v, strict)
+}
+
+// checkInt reports an error when r = R(v) did not keep the value of v.
+func checkInt[R Numeric](r R, v int64) error {
+	if isIntType[R]() && (int64(r) != v || (r < 0) != (v < 0)) {
+		return rangeError("TryNumber", strconv.FormatInt(v, 10))
+	}
+	return nil
+}
+
+// checkUint reports an error when r = R(v) did not keep the value of v.
+func checkUint[R Numeric](r R, v uint64) error {
+	if isIntType[R]() && (r < 0 || uint64(r) != v) {
+		return rangeError("TryNumber", strconv.FormatUint(v, 10))
+	}
+	return nil
+}
+
+// fromFloat converts v into R, reporting values outside of the range of R
+// (and NaN for integers) when strict. The fraction is dropped silently.
+func fromFloat[R Numeric](v float64, strict bool) (R, error) {
+	r := R(v)
+	if strict {
+		isFloat, signed, bits := numericKind[R]()
+		var ok bool
+		if isFloat {
+			ok = bits == 64 || math.IsInf(v, 0) || math.IsNaN(v) || !math.IsInf(float64(r), 0)
+		} else {
+			ok = floatFitsInt(v, signed, bits)
+		}
+		if !ok {
+			return r, rangeError("TryNumber", strconv.FormatFloat(v, 'g', -1, 64))
+		}
+	}
+	return r, nil
+}
+
+// floatFitsInt reports whether the integer part of f fits into an integer
+// type of the given signedness and size. NaN never fits.
+func floatFitsInt(f float64, signed bool, bits int) bool {
+	minV, maxV := -1., math.Ldexp(1, bits)
+	if signed {
+		minV, maxV = -math.Ldexp(1, bits-1)-1, math.Ldexp(1, bits-1)
+	}
+	return f > minV && f < maxV
 }
 
 // namedNumber converts named types (type MyInt int, type MyStr string, ...)
 // and pointers to them. It reads the value directly from the interface
 // instead of calling reflect.ValueOf, which would make v escape and force
 // every caller of Int/Number/... to heap-allocate the interface box.
-func namedNumber[R Numeric](v any) (R, error) {
+func namedNumber[R Numeric](v any, strict bool) (R, error) {
 	t := reflect.TypeOf(v)
 	if t == nil {
 		return R(0), nil
@@ -79,43 +177,43 @@ func namedNumber[R Numeric](v any) (R, error) {
 	// data word; every other kind handled below is stored behind it.
 	data := (*[2]unsafe.Pointer)(unsafe.Pointer(&v))[1]
 	if t.Kind() == reflect.Pointer {
-		return numberAt[R](t.Elem(), data)
+		return numberAt[R](t.Elem(), data, strict)
 	}
-	return numberAt[R](t, data)
+	return numberAt[R](t, data, strict)
 }
 
 // numberAt converts the value of type t stored at p into R.
-func numberAt[R Numeric](t reflect.Type, p unsafe.Pointer) (R, error) {
+func numberAt[R Numeric](t reflect.Type, p unsafe.Pointer, strict bool) (R, error) {
 	if p == nil {
 		return R(0), nil
 	}
 	switch t.Kind() {
 	case reflect.Int:
-		return R(*(*int)(p)), nil
+		return fromInt[R](int64(*(*int)(p)), strict)
 	case reflect.Int8:
-		return R(*(*int8)(p)), nil
+		return fromInt[R](int64(*(*int8)(p)), strict)
 	case reflect.Int16:
-		return R(*(*int16)(p)), nil
+		return fromInt[R](int64(*(*int16)(p)), strict)
 	case reflect.Int32:
-		return R(*(*int32)(p)), nil
+		return fromInt[R](int64(*(*int32)(p)), strict)
 	case reflect.Int64:
-		return R(*(*int64)(p)), nil
+		return fromInt[R](*(*int64)(p), strict)
 	case reflect.Uint:
-		return R(*(*uint)(p)), nil
+		return fromUint[R](uint64(*(*uint)(p)), strict)
 	case reflect.Uint8:
-		return R(*(*uint8)(p)), nil
+		return fromUint[R](uint64(*(*uint8)(p)), strict)
 	case reflect.Uint16:
-		return R(*(*uint16)(p)), nil
+		return fromUint[R](uint64(*(*uint16)(p)), strict)
 	case reflect.Uint32:
-		return R(*(*uint32)(p)), nil
+		return fromUint[R](uint64(*(*uint32)(p)), strict)
 	case reflect.Uint64:
-		return R(*(*uint64)(p)), nil
+		return fromUint[R](*(*uint64)(p), strict)
 	case reflect.Uintptr:
-		return R(*(*uintptr)(p)), nil
+		return fromUint[R](uint64(*(*uintptr)(p)), strict)
 	case reflect.Float32:
-		return R(*(*float32)(p)), nil
+		return fromFloat[R](float64(*(*float32)(p)), strict)
 	case reflect.Float64:
-		return R(*(*float64)(p)), nil
+		return fromFloat[R](*(*float64)(p), strict)
 	case reflect.Bool:
 		if *(*bool)(p) {
 			return 1, nil
@@ -132,7 +230,7 @@ func numberAt[R Numeric](t reflect.Type, p unsafe.Pointer) (R, error) {
 			return parseNumber[R](string(unsafe.Slice((*byte)(p), t.Len())))
 		}
 	case reflect.Pointer:
-		return numberAt[R](t.Elem(), *(*unsafe.Pointer)(p))
+		return numberAt[R](t.Elem(), *(*unsafe.Pointer)(p), strict)
 	}
 	return R(0), ErrUnsupportedNumericType
 }
@@ -198,11 +296,7 @@ func parseNumber[R Numeric](s string) (R, error) {
 		if err != nil {
 			return 0, err
 		}
-		minV, maxV := -1., math.Ldexp(1, bits)
-		if signed {
-			minV, maxV = -math.Ldexp(1, bits-1)-1, math.Ldexp(1, bits-1)
-		}
-		if f <= minV || f >= maxV {
+		if !floatFitsInt(f, signed, bits) {
 			return 0, rangeError("ParseFloat", s)
 		}
 		return R(f), nil
@@ -239,7 +333,7 @@ func reflectBytes(v reflect.Value) ([]byte, bool) {
 
 // Number converts from types which could be numbers or returns 0
 func Number[R Numeric](v any) R {
-	res, _ := TryNumber[R](v)
+	res, _ := number[R](v, false)
 	return res
 }
 
@@ -299,4 +393,28 @@ func IsNumericOnlyStr(s string) bool {
 		}
 	}
 	return true
+}
+
+// isIntType reports whether R is an integer type.
+func isIntType[R Numeric]() bool {
+	half := 0.5
+	return R(half) == 0
+}
+
+// fromInt converts v into R, reporting overflow when strict.
+func fromInt[R Numeric](v int64, strict bool) (R, error) {
+	r := R(v)
+	if strict {
+		return r, checkInt(r, v)
+	}
+	return r, nil
+}
+
+// fromUint converts v into R, reporting overflow when strict.
+func fromUint[R Numeric](v uint64, strict bool) (R, error) {
+	r := R(v)
+	if strict {
+		return r, checkUint(r, v)
+	}
+	return r, nil
 }

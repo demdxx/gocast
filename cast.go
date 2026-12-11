@@ -179,7 +179,9 @@ func ReflectTryToTypeContext(ctx context.Context, srcVal reflect.Value, t reflec
 // numberAs converts v into the numeric type R and then into the
 // (possibly named) target type t.
 func numberAs[R Numeric](v any, t reflect.Type) (any, error) {
-	n, err := TryNumber[R](v)
+	// Overflow is not reported here so that Cast, To, Slice, Map, ...
+	// keep converting with wrap-around as before; only TryNumber checks it.
+	n, err := number[R](v, false)
 	// On error the zero value of the target type is returned with the error
 	return asType(n, t), err
 }

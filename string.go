@@ -21,6 +21,7 @@ package gocast
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -48,7 +49,7 @@ func TryReflectStr(v reflect.Value) (string, error) {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return strconv.FormatUint(v.Uint(), 10), nil
 	case reflect.Float32, reflect.Float64:
-		return strconv.FormatFloat(v.Float(), 'G', -1, v.Type().Bits()), nil
+		return formatFloat(v.Float(), v.Type().Bits()), nil
 	}
 	return fmt.Sprintf("%v", v.Interface()), nil
 }
@@ -94,13 +95,23 @@ func TryStr(v any) (string, error) {
 	case uint64:
 		return strconv.FormatUint(val, 10), nil
 	case float32:
-		return strconv.FormatFloat(float64(val), 'G', -1, 32), nil
+		return formatFloat(float64(val), 32), nil
 	case float64:
-		return strconv.FormatFloat(val, 'G', -1, 64), nil
+		return formatFloat(val, 64), nil
 	case reflect.Value:
 		return TryReflectStr(reflectTarget(val))
 	}
 	val := reflectTarget(reflect.ValueOf(v))
+	switch val.Kind() {
+	case reflect.Float32, reflect.Float64:
+		// Named floats (type Price float64) are formatted like float64,
+		// unless they define their own text form.
+		switch val.Interface().(type) {
+		case fmt.Stringer, error, fmt.Formatter:
+		default:
+			return formatFloat(val.Float(), val.Type().Bits()), nil
+		}
+	}
 	return fmt.Sprintf("%v", val.Interface()), nil
 }
 
@@ -130,4 +141,23 @@ func IsStrContainsOf(s, subset string) bool {
 		}
 	}
 	return true
+}
+
+// formatFloat formats f with the shortest representation that round-trips,
+// like encoding/json: plain decimal notation, and exponent notation only for
+// very small (< 1e-6) or very large (>= 1e21) magnitudes.
+func formatFloat(f float64, bits int) string {
+	abs := math.Abs(f)
+	if bits == 32 {
+		abs = float64(float32(abs))
+	}
+	if abs == 0 || math.IsInf(abs, 0) || math.IsNaN(abs) || (abs >= 1e-6 && abs < 1e21) {
+		return strconv.FormatFloat(f, 'f', -1, bits)
+	}
+	s := strconv.FormatFloat(f, 'e', -1, bits)
+	// clean up e-09 to e-9
+	if n := len(s); n >= 4 && s[n-4] == 'e' && s[n-3] == '-' && s[n-2] == '0' {
+		s = s[:n-2] + s[n-1:]
+	}
+	return s
 }
