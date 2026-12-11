@@ -33,6 +33,9 @@ func number[R Numeric](v any, strict bool) (R, error) {
 	case R:
 		return v, nil
 	case *R:
+		if v == nil {
+			return R(0), nil
+		}
 		return *v, nil
 	}
 	switch v := v.(type) {

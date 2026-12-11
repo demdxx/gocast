@@ -411,3 +411,16 @@ func castAny[R any](v any) (r R, ok bool) {
 	*any(&r).(*any) = v
 	return r, true
 }
+
+// isScalarType reports whether R is a builtin scalar type handled by castBasic.
+func isScalarType[R any]() bool {
+	var r R
+	switch any(&r).(type) {
+	case *string, *bool,
+		*int, *int8, *int16, *int32, *int64,
+		*uint, *uint8, *uint16, *uint32, *uint64, *uintptr,
+		*float32, *float64:
+		return true
+	}
+	return false
+}
