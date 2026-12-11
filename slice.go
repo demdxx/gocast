@@ -66,6 +66,9 @@ func TryAnySlice[R any](src any, tags ...string) (res []R, err error) {
 
 // TryAnySliceContext converts any input slice into destination type slice as return value
 func TryAnySliceContext[R any](ctx context.Context, src any, tags ...string) ([]R, error) {
+	if res, ok, err := anySliceFast[R](ctx, src, tags); ok {
+		return res, err
+	}
 	res := []R{}
 	err := TryToAnySliceContext(ctx, &res, src, tags...)
 	return res, err
@@ -78,8 +81,7 @@ func AnySlice[R any](src any, tags ...string) []R {
 
 // AnySliceContext converts any input slice into destination type slice as return value
 func AnySliceContext[R any](ctx context.Context, src any, tags ...string) []R {
-	res := []R{}
-	_ = TryToAnySliceContext(ctx, &res, src, tags...)
+	res, _ := TryAnySliceContext[R](ctx, src, tags...)
 	return res
 }
 
@@ -123,37 +125,122 @@ func TryToAnySliceContext(ctx context.Context, dst, src any, tags ...string) err
 	}
 
 	for i := 0; i < srcSlice.Len(); i++ {
-		srcItem := srcSlice.Index(i)
-		dstItem := dstSlice.Index(i)
-		if setter, _ := dstItem.Interface().(CastSetter); setter != nil {
-			if dstItem.Kind() == reflect.Pointer && dstItem.IsNil() {
-				dstItem.Set(reflect.New(dstItem.Type().Elem()))
-				setter, _ = dstItem.Interface().(CastSetter)
-			}
-			if err := setter.CastSet(ctx, srcItem.Interface()); err != nil {
-				return err
-			}
-			continue
-		} else if dstItem.CanAddr() {
-			if setter, _ := dstItem.Addr().Interface().(CastSetter); setter != nil {
-				if err := setter.CastSet(ctx, srcItem.Interface()); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		if v, err := ReflectTryToTypeContext(ctx, srcItem, dstElemType, true, tags...); err == nil {
-			if v == nil {
-				dstItem.Set(reflect.Zero(dstElemType))
-			} else {
-				dstItem.Set(reflect.ValueOf(v))
-			}
-		} else {
+		if err := setSliceItem(ctx, dstSlice.Index(i), srcSlice.Index(i), dstElemType, tags); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// setSliceItem converts one source element into the destination element.
+func setSliceItem(ctx context.Context, dstItem, srcItem reflect.Value, dstElemType reflect.Type, tags []string) error {
+	if setter, _ := dstItem.Interface().(CastSetter); setter != nil {
+		if dstItem.Kind() == reflect.Pointer && dstItem.IsNil() {
+			dstItem.Set(reflect.New(dstItem.Type().Elem()))
+			setter, _ = dstItem.Interface().(CastSetter)
+		}
+		return setter.CastSet(ctx, srcItem.Interface())
+	} else if dstItem.CanAddr() {
+		if setter, _ := dstItem.Addr().Interface().(CastSetter); setter != nil {
+			return setter.CastSet(ctx, srcItem.Interface())
+		}
+	}
+	v, err := ReflectTryToTypeContext(ctx, srcItem, dstElemType, true, tags...)
+	if err != nil {
+		return err
+	}
+	if v == nil {
+		dstItem.Set(reflect.Zero(dstElemType))
+	} else {
+		dstItem.Set(reflect.ValueOf(v))
+	}
+	return nil
+}
+
+// anySliceFast converts slices of any or of builtin scalars into slices of
+// builtin scalars or of any without reflecting over every element. Elements
+// it cannot convert directly go through setSliceItem, so the result is the
+// same as with TryToAnySliceContext, including the partially filled slice
+// on error. ok is false when the fast path does not apply.
+func anySliceFast[R any](ctx context.Context, src any, tags []string) ([]R, bool, error) {
+	switch {
+	case isAnyType[R]():
+		switch s := src.(type) {
+		case []any:
+			return fillAnySlice[R](ctx, s, tags)
+		}
+	case isScalarType[R]():
+		switch s := src.(type) {
+		case []any:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []string:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []int:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []int64:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []int32:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []uint:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []uint64:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []uint32:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []float64:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []float32:
+			return fillScalarSlice[R](ctx, s, tags)
+		case []bool:
+			return fillScalarSlice[R](ctx, s, tags)
+		}
+	}
+	return nil, false, nil
+}
+
+// fillScalarSlice converts the elements of s into the builtin scalar R.
+func fillScalarSlice[R, S any](ctx context.Context, s []S, tags []string) ([]R, bool, error) {
+	res := make([]R, len(s))
+	var dstV, srcV reflect.Value
+	for i := range s {
+		r, ok, err := castBasic[R](any(s[i]))
+		if ok {
+			if err != nil {
+				return res, true, err
+			}
+			res[i] = r
+			continue
+		}
+		if !dstV.IsValid() {
+			dstV, srcV = reflect.ValueOf(res), reflect.ValueOf(s)
+		}
+		if err := setSliceItem(ctx, dstV.Index(i), srcV.Index(i), dstV.Type().Elem(), tags); err != nil {
+			return res, true, err
+		}
+	}
+	return res, true, nil
+}
+
+// fillAnySlice copies the elements of s into []any (R is any). Like the
+// reflection path it keeps every value except pointers, which go through
+// setSliceItem (they are dereferenced there).
+func fillAnySlice[R any](ctx context.Context, s []any, tags []string) ([]R, bool, error) {
+	res := make([]R, len(s))
+	var dstV, srcV reflect.Value
+	for i, v := range s {
+		if v == nil || reflect.TypeOf(v).Kind() != reflect.Pointer {
+			*any(&res[i]).(*any) = v
+			continue
+		}
+		if !dstV.IsValid() {
+			dstV, srcV = reflect.ValueOf(res), reflect.ValueOf(s)
+		}
+		if err := setSliceItem(ctx, dstV.Index(i), srcV.Index(i), dstV.Type().Elem(), tags); err != nil {
+			return res, true, err
+		}
+	}
+	return res, true, nil
 }
 
 // IsSlice returns true if v is a slice or array
