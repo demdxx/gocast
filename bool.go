@@ -20,12 +20,9 @@
 package gocast
 
 import (
-	"bytes"
 	"reflect"
 	"strings"
 )
-
-var bytesType = reflect.TypeOf([]byte(nil))
 
 // ReflectToBool returns boolean from reflection
 func ReflectToBool(v reflect.Value) bool {
@@ -34,15 +31,10 @@ func ReflectToBool(v reflect.Value) bool {
 	}
 	switch v.Kind() {
 	case reflect.String:
-		val := v.String()
-		return val == "1" || val == "true" || val == "t"
+		return isTrueStr(v.String())
 	case reflect.Slice:
-		if v.Type() == bytesType {
-			bv := v.Interface().([]byte)
-			return len(bv) != 0 && (false ||
-				bytes.Equal(bv, []byte("1")) ||
-				bytes.Equal(bv, []byte("true")) ||
-				bytes.Equal(bv, []byte("t")))
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return isTrueStr(string(v.Bytes()))
 		}
 		return v.Len() != 0
 	case reflect.Array, reflect.Map:
@@ -59,19 +51,26 @@ func ReflectToBool(v reflect.Value) bool {
 	return false
 }
 
+// isTrueStr reports whether s is one of "1", "t", "T" or case-insensitive "true".
+func isTrueStr(s string) bool {
+	switch len(s) {
+	case 1:
+		return s == "1" || s == "t" || s == "T"
+	case 4:
+		return strings.EqualFold(s, "true")
+	}
+	return false
+}
+
 // Bool from any other basic types
 func Bool(v any) bool {
 	switch bv := v.(type) {
 	case nil:
 		return false
 	case string:
-		return bv == "1" || bv == "T" || bv == "t" || strings.EqualFold(bv, "true")
+		return isTrueStr(bv)
 	case []byte:
-		return len(bv) != 0 && (false ||
-			bytes.Equal(bv, []byte("1")) ||
-			bytes.Equal(bv, []byte("T")) ||
-			bytes.Equal(bv, []byte("t")) ||
-			bytes.EqualFold(bv, []byte("true")))
+		return isTrueStr(string(bv))
 	case bool:
 		return bv
 	case int:

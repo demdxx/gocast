@@ -21,42 +21,19 @@ package gocast
 
 import (
 	"reflect"
-	"strconv"
-	"strings"
 )
 
 // ReflectToInt64 returns int64 from reflection
 func ReflectToInt64(v reflect.Value) int64 {
 	switch v.Kind() {
-	case reflect.String:
-		var val int64
-		var strVal = v.String()
-		if strings.Contains(strVal, ".") || strings.Contains(strVal, "e") || strings.Contains(strVal, "E") {
-			fval, _ := strconv.ParseFloat(strVal, 64)
-			val = int64(fval)
-		} else {
-			val, _ = strconv.ParseInt(strVal, 10, 64)
-		}
+	case reflect.String, reflect.Slice, reflect.Array:
+		val, _ := reflectNumber[int64](v)
 		return val
 	case reflect.Bool:
 		if v.Bool() {
 			return 1
 		}
 		return 0
-	case reflect.Slice, reflect.Array:
-		switch v.Type().Elem().Kind() {
-		case reflect.Uint8:
-			var val int64
-			str := string(v.Interface().([]byte))
-			if strings.Contains(str, ".") || strings.Contains(str, "e") || strings.Contains(str, "E") {
-				fval, _ := strconv.ParseFloat(str, 64)
-				val = int64(fval)
-			} else {
-				val, _ = strconv.ParseInt(str, 10, 64)
-			}
-			return val
-		default:
-		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return v.Int()
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
@@ -72,49 +49,29 @@ func ReflectToInt64(v reflect.Value) int64 {
 // Deprecated: Use ReflectToUint64 for a name consistent with ReflectToInt64
 // and ReflectToFloat64. ToUint64ByReflect will be removed in v3.
 func ToUint64ByReflect(v reflect.Value) uint64 {
+	return ReflectToUint64(v)
+}
+
+// ReflectToUint64 returns uint64 from a reflection value.
+// It is the named-consistently replacement for the deprecated ToUint64ByReflect.
+func ReflectToUint64(v reflect.Value) uint64 {
 	switch v.Kind() {
-	case reflect.String:
-		var val uint64
-		if strings.Contains(v.Interface().(string), ".") {
-			fval, _ := strconv.ParseFloat(v.Interface().(string), 64)
-			val = uint64(fval)
-		} else {
-			val, _ = strconv.ParseUint(v.Interface().(string), 10, 64)
-		}
+	case reflect.String, reflect.Slice, reflect.Array:
+		val, _ := reflectNumber[uint64](v)
 		return val
 	case reflect.Bool:
 		if v.Bool() {
 			return 1
 		}
 		return 0
-	case reflect.Slice, reflect.Array:
-		switch v.Type().Elem().Kind() {
-		case reflect.Uint8:
-			var val uint64
-			str := string(v.Interface().([]byte))
-			if strings.Contains(str, ".") || strings.Contains(str, "e") || strings.Contains(str, "E") {
-				fval, _ := strconv.ParseFloat(str, 64)
-				val = uint64(fval)
-			} else {
-				val, _ = strconv.ParseUint(str, 10, 64)
-			}
-			return val
-		default:
-		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return uint64(v.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return uint64(v.Uint())
+		return v.Uint()
 	case reflect.Float32, reflect.Float64:
 		return uint64(v.Float())
 	}
 	return 0
-}
-
-// ReflectToUint64 returns uint64 from a reflection value.
-// It is the named-consistently replacement for the deprecated ToUint64ByReflect.
-func ReflectToUint64(v reflect.Value) uint64 {
-	return ToUint64ByReflect(v)
 }
 
 // Int from any other basic type

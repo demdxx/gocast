@@ -35,8 +35,8 @@ func TryReflectStr(v reflect.Value) (string, error) {
 	case reflect.String:
 		return v.String(), nil
 	case reflect.Slice, reflect.Array:
-		if v.Type().Elem().Kind() == reflect.Uint8 {
-			return string(v.Bytes()), nil
+		if b, ok := reflectBytes(v); ok {
+			return string(b), nil
 		}
 	case reflect.Bool:
 		if v.Bool() {
@@ -48,7 +48,7 @@ func TryReflectStr(v reflect.Value) (string, error) {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return strconv.FormatUint(v.Uint(), 10), nil
 	case reflect.Float32, reflect.Float64:
-		return strconv.FormatFloat(v.Float(), 'G', -1, 64), nil
+		return strconv.FormatFloat(v.Float(), 'G', -1, v.Type().Bits()), nil
 	}
 	return fmt.Sprintf("%v", v.Interface()), nil
 }
@@ -94,7 +94,7 @@ func TryStr(v any) (string, error) {
 	case uint64:
 		return strconv.FormatUint(val, 10), nil
 	case float32:
-		return strconv.FormatFloat(float64(val), 'G', -1, 64), nil
+		return strconv.FormatFloat(float64(val), 'G', -1, 32), nil
 	case float64:
 		return strconv.FormatFloat(val, 'G', -1, 64), nil
 	case reflect.Value:

@@ -59,7 +59,11 @@ func TryMapCopyContext[K comparable, V any](ctx context.Context, dst map[K]V, sr
 		}
 	case reflect.Struct:
 		for i := 0; i < srcVal.NumField(); i++ {
-			name, omitempty := fieldNameFromTags(srcType.Field(i), tags...)
+			sf := srcType.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			name, omitempty := fieldNameFromTags(sf, tags...)
 			if len(name) > 0 {
 				key, err := TryCast[K](name)
 				if err != nil {
@@ -109,10 +113,13 @@ func ToMapContext(ctx context.Context, dst, src any, recursive bool, tags ...str
 		srcType  = srcVal.Type()
 	)
 
-	if dst = destVal.Interface(); dst == nil {
-		dst = reflect.MakeMap(destType).Interface()
-		destVal = reflect.ValueOf(dst)
+	if destVal.Kind() == reflect.Map && destVal.IsNil() {
+		if !destVal.CanSet() {
+			return wrapError(ErrInvalidParams, "ToMapContext `destination` map is nil, pass a pointer to it")
+		}
+		destVal.Set(reflect.MakeMap(destType))
 	}
+	dst = destVal.Interface()
 
 	switch dest := dst.(type) {
 	case map[any]any:
@@ -131,7 +138,11 @@ func ToMapContext(ctx context.Context, dst, src any, recursive bool, tags ...str
 			}
 		case reflect.Struct:
 			for i := 0; i < srcVal.NumField(); i++ {
-				name, omitempty := fieldNameFromTags(srcType.Field(i), tags...)
+				sf := srcType.Field(i)
+				if !sf.IsExported() {
+					continue
+				}
+				name, omitempty := fieldNameFromTags(sf, tags...)
 				if len(name) > 0 {
 					field := srcVal.Field(i)
 					fl := getValue(field.Interface())
@@ -175,7 +186,11 @@ func ToMapContext(ctx context.Context, dst, src any, recursive bool, tags ...str
 				}
 			case reflect.Struct:
 				for i := 0; i < srcVal.NumField(); i++ {
-					name, omitempty := fieldNameFromTags(srcType.Field(i), tags...)
+					sf := srcType.Field(i)
+					if !sf.IsExported() {
+						continue
+					}
+					name, omitempty := fieldNameFromTags(sf, tags...)
 					if len(name) > 0 {
 						flVal := reflectTarget(srcVal.Field(i))
 						fl := getValue(flVal.Interface())

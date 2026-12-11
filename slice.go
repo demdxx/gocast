@@ -110,6 +110,12 @@ func TryToAnySliceContext(ctx context.Context, dst, src any, tags ...string) err
 	dstElemType := dstSlice.Type().Elem()
 
 	if dstSlice.Len() < srcSlice.Len() {
+		if dstSlice.Kind() == reflect.Array {
+			return wrapError(ErrInvalidParams, "TryToAnySliceContext `destination` array is shorter than `source`")
+		}
+		if !dstSlice.CanSet() {
+			return wrapError(ErrInvalidParams, "TryToAnySliceContext `destination` slice is not settable, pass a pointer to it")
+		}
 		newv := reflect.MakeSlice(dstSlice.Type(), srcSlice.Len(), srcSlice.Len())
 		reflect.Copy(newv, dstSlice)
 		dstSlice.Set(newv)

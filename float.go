@@ -21,28 +21,19 @@ package gocast
 
 import (
 	"reflect"
-	"strconv"
 )
 
 // ReflectToFloat64 returns float64 from reflection
 func ReflectToFloat64(v reflect.Value) float64 {
 	switch v.Kind() {
-	case reflect.String:
-		val, _ := strconv.ParseFloat(v.String(), 64)
+	case reflect.String, reflect.Slice, reflect.Array:
+		val, _ := reflectNumber[float64](v)
 		return val
 	case reflect.Bool:
 		if v.Bool() {
 			return 1.
 		}
 		return 0.
-	case reflect.Slice, reflect.Array:
-		switch v.Type().Elem().Kind() {
-		case reflect.Uint8:
-			str := string(v.Interface().([]byte))
-			fval, _ := strconv.ParseFloat(str, 64)
-			return fval
-		default:
-		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return float64(v.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:

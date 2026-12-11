@@ -33,10 +33,7 @@ func TryTo(v, to any, tags ...string) (any, error) {
 // TryToContext cast any input type into the target
 func TryToContext(ctx context.Context, v, to any, tags ...string) (any, error) {
 	if v == nil {
-		if vl := reflect.ValueOf(v); !vl.IsValid() || vl.IsNil() {
-			return nil, nil
-		}
-		return nil, wrapError(ErrInvalidParams, `TryToContext: "v" is nil`)
+		return nil, nil
 	}
 	return TryToTypeContext(ctx, v, reflect.TypeOf(to), tags...)
 }
@@ -55,10 +52,7 @@ func TryToType(v any, t reflect.Type, tags ...string) (any, error) {
 // TryToTypeContext cast any input type into the target reflection
 func TryToTypeContext(ctx context.Context, v any, t reflect.Type, tags ...string) (any, error) {
 	if v == nil {
-		if vl := reflect.ValueOf(v); !vl.IsValid() || vl.IsNil() {
-			return nil, nil
-		}
-		return nil, wrapError(ErrInvalidParams, `TryToTypeContext: "v" is nil`)
+		return nil, nil
 	}
 	val := reflect.ValueOf(v)
 	if t == nil { // In case of type is ANY make a copy of data
@@ -104,35 +98,38 @@ func ReflectTryToTypeContext(ctx context.Context, srcVal reflect.Value, t reflec
 	switch t.Kind() {
 	case reflect.String:
 		if stringer, _ := srcVal.Interface().(fmt.Stringer); stringer != nil {
-			return stringer.String(), nil
+			return asType(stringer.String(), t), nil
 		}
-		return TryStr(v.Interface())
+		str, err := TryStr(v.Interface())
+		return asType(str, t), err
 	case reflect.Bool:
-		return Bool(v.Interface()), nil
+		return asType(Bool(v.Interface()), t), nil
 	case reflect.Int:
-		return TryNumber[int](v.Interface())
+		return numberAs[int](v.Interface(), t)
 	case reflect.Int8:
-		return TryNumber[int8](v.Interface())
+		return numberAs[int8](v.Interface(), t)
 	case reflect.Int16:
-		return TryNumber[int16](v.Interface())
+		return numberAs[int16](v.Interface(), t)
 	case reflect.Int32:
-		return TryNumber[int32](v.Interface())
+		return numberAs[int32](v.Interface(), t)
 	case reflect.Int64:
-		return TryNumber[int64](v.Interface())
+		return numberAs[int64](v.Interface(), t)
 	case reflect.Uint:
-		return TryNumber[uint](v.Interface())
+		return numberAs[uint](v.Interface(), t)
 	case reflect.Uint8:
-		return TryNumber[uint8](v.Interface())
+		return numberAs[uint8](v.Interface(), t)
 	case reflect.Uint16:
-		return TryNumber[uint16](v.Interface())
+		return numberAs[uint16](v.Interface(), t)
 	case reflect.Uint32:
-		return TryNumber[uint32](v.Interface())
+		return numberAs[uint32](v.Interface(), t)
 	case reflect.Uint64:
-		return TryNumber[uint64](v.Interface())
+		return numberAs[uint64](v.Interface(), t)
+	case reflect.Uintptr:
+		return numberAs[uintptr](v.Interface(), t)
 	case reflect.Float32:
-		return TryNumber[float32](v.Interface())
+		return numberAs[float32](v.Interface(), t)
 	case reflect.Float64:
-		return TryNumber[float64](v.Interface())
+		return numberAs[float64](v.Interface(), t)
 	case reflect.Slice, reflect.Array:
 		slice := reflect.New(t)
 		if err = TryToAnySliceContext(ctx, slice.Interface(), v.Interface(), tags...); err == nil {
@@ -156,7 +153,11 @@ func ReflectTryToTypeContext(ctx context.Context, srcVal reflect.Value, t reflec
 				return newVal.Interface(), nil
 			}
 		} else if vl, err = ReflectTryToTypeContext(ctx, v, tElem, true, tags...); err == nil {
-			return reflect.ValueOf(vl).Addr().Interface(), nil
+			newVal := reflect.New(tElem)
+			if vl != nil {
+				newVal.Elem().Set(reflect.ValueOf(vl))
+			}
+			return newVal.Interface(), nil
 		}
 	case reflect.Struct:
 		newVal := reflect.New(t)
@@ -165,12 +166,31 @@ func ReflectTryToTypeContext(ctx context.Context, srcVal reflect.Value, t reflec
 		}
 	default:
 		if v.Type() == t {
-			newVal := reflect.New(t)
-			reflect.Copy(newVal.Addr(), v.Addr())
-			return newVal.Interface(), nil
+			return v.Interface(), nil
 		}
+		if v.Type().ConvertibleTo(t) {
+			return v.Convert(t).Interface(), nil
+		}
+		err = wrapError(ErrUnsupportedType, t.String())
 	}
 	return nil, err
+}
+
+// numberAs converts v into the numeric type R and then into the
+// (possibly named) target type t.
+func numberAs[R Numeric](v any, t reflect.Type) (any, error) {
+	n, err := TryNumber[R](v)
+	// On error the zero value of the target type is returned with the error
+	return asType(n, t), err
+}
+
+// asType converts a basic value into the named target type (type MyInt int)
+// when its type differs from t.
+func asType(val any, t reflect.Type) any {
+	if reflect.TypeOf(val) != t {
+		return reflect.ValueOf(val).Convert(t).Interface()
+	}
+	return val
 }
 
 // ReflectToType converts a reflection value to a reflection type or returns nil.
