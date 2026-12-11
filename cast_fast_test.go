@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,27 +53,28 @@ func checkCastFast[R any](t *testing.T) {
 		if wantErr != nil && err != nil {
 			assert.Equal(t, wantErr.Error(), err.Error(), name)
 		}
-		if f, isF := any(want).(float64); isF && math.IsNaN(f) {
-			assert.True(t, math.IsNaN(any(got).(float64)), name)
-			continue
-		}
-		if f, isF := any(want).(float32); isF && math.IsNaN(float64(f)) {
-			assert.True(t, math.IsNaN(float64(any(got).(float32))), name)
-			continue
-		}
-		assert.Equal(t, want, got, name)
+		assert.True(t, sameValue(want, got), "%s: reflect %v, fast %v", name, want, got)
 
 		// and through the public API
 		pub, perr := TryCast[R](in)
 		assert.Equal(t, err != nil, perr != nil, name)
-		if !reflect.ValueOf(&pub).Elem().Equal(reflect.ValueOf(&got).Elem()) {
-			if f, isF := any(got).(float64); !isF || !math.IsNaN(f) {
-				if f32, isF32 := any(got).(float32); !isF32 || !math.IsNaN(float64(f32)) {
-					t.Errorf("%s: TryCast = %v, castBasic = %v", name, pub, got)
-				}
-			}
+		assert.True(t, sameValue(got, pub), "%s: TryCast %v, fast %v", name, pub, got)
+	}
+}
+
+// sameValue compares two values, treating NaN as equal to NaN.
+func sameValue(a, b any) bool {
+	switch x := a.(type) {
+	case float64:
+		if y, ok := b.(float64); ok && math.IsNaN(x) {
+			return math.IsNaN(y)
+		}
+	case float32:
+		if y, ok := b.(float32); ok && math.IsNaN(float64(x)) {
+			return math.IsNaN(float64(y))
 		}
 	}
+	return a == b
 }
 
 func TestCastBasicMatchesReflect(t *testing.T) {
