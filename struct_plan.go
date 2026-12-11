@@ -178,3 +178,37 @@ func (f *structCopyField) setValue(field, value reflect.Value) error {
 	}
 	return wrapError(ErrUnsupportedType, field.Type().String())
 }
+
+// mapField describes how one source struct field is emitted by the map
+// conversions. It is computed once per (type, tag) and cached.
+type mapField struct {
+	index     int
+	name      string
+	omitempty bool
+}
+
+var mapPlans sync.Map // structPlanKey -> []mapField
+
+// structMapPlan returns the cached list of exported, not excluded fields of
+// the struct type t with their map keys.
+func structMapPlan(t reflect.Type, tags []string) []mapField {
+	key := structPlanKey{t: t, hasTag: len(tags) > 0}
+	if key.hasTag {
+		key.tag = tags[0]
+	}
+	if plan, ok := mapPlans.Load(key); ok {
+		return plan.([]mapField)
+	}
+	plan := make([]mapField, 0, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		if name, omitempty := fieldNameFromTags(sf, tags...); name != "" {
+			plan = append(plan, mapField{index: i, name: name, omitempty: omitempty})
+		}
+	}
+	actual, _ := mapPlans.LoadOrStore(key, plan)
+	return actual.([]mapField)
+}

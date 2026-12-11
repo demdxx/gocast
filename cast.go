@@ -217,6 +217,12 @@ func TryCastValueContext[R any, T any](ctx context.Context, v T, recursive bool,
 	if r, ok, err := castBasic[R](any(v)); ok {
 		return r, err
 	}
+	if isAnyType[R]() {
+		// A separate boxing site: v escapes here only when R is any.
+		if r, ok := castAny[R](any(v)); ok {
+			return r, nil
+		}
+	}
 	var (
 		rVal     R
 		val, err = TryToContext(ctx, v, rVal, tags...)
@@ -380,4 +386,28 @@ func isBuiltinScalar(v any) bool {
 		return true
 	}
 	return false
+}
+
+// isAnyType reports whether R is the empty interface type.
+func isAnyType[R any]() bool {
+	var r R
+	_, ok := any(&r).(*any)
+	return ok
+}
+
+// castAny returns v as R = any when the reflection path would return v
+// itself: for every value except structs, maps, slices and arrays (which
+// are deep-copied) and *any (which is dereferenced).
+func castAny[R any](v any) (r R, ok bool) {
+	if v != nil {
+		switch reflect.TypeOf(v).Kind() {
+		case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array:
+			return r, false
+		}
+		if _, isPtrAny := v.(*any); isPtrAny {
+			return r, false
+		}
+	}
+	*any(&r).(*any) = v
+	return r, true
 }
