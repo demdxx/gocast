@@ -56,78 +56,63 @@ func TryCopyStructContext(ctx context.Context, dst, src any, tags ...string) (er
 	}
 
 	var (
-		destVal        = reflectTarget(reflect.ValueOf(dst))
-		destType       = destVal.Type()
-		destFieldTypes = ReflectStructFields(destType)
-		srcVal         = reflectTarget(reflect.ValueOf(src))
-		names          []string
-		v              any
+		destVal = reflectTarget(reflect.ValueOf(dst))
+		srcVal  = reflectTarget(reflect.ValueOf(src))
+		keyIdx  mapKeyIndex
 	)
 
 	// Check source type is map or struct, otherwise return error unsupported type
 	if srcVal.Kind() != reflect.Map && srcVal.Kind() != reflect.Struct {
 		return wrapError(ErrUnsupportedSourceType, srcVal.Kind().String())
 	}
+	if destVal.Kind() != reflect.Struct {
+		return nil // nothing to fill, as before
+	}
 
 	// Iterate over destination fields and set values from source
-	for _, ft := range destFieldTypes {
-		field := destVal.FieldByName(ft.Name)
-		if !field.CanSet() {
-			continue
-		}
-
-		// Get passable field names
-		if names = fieldNames(ft, tags...); len(names) < 1 {
+	plan := structCopyPlan(destVal.Type(), tags)
+	for i := range plan {
+		f := &plan[i]
+		field, ferr := destVal.FieldByIndexErr(f.index)
+		if ferr != nil || !field.CanSet() {
 			continue
 		}
 
 		// Get value from map or struct
-		if srcVal.Kind() == reflect.Map {
-			v = reflectMapValueByStringKeys(srcVal, names)
-		} else {
-			v, _ = ReflectStructFieldValue(srcVal, names...)
-		}
+		v := f.sourceValue(srcVal, &keyIdx)
 
 		// Set field value
-		if v == nil {
-			err = setFieldValueReflect(ctx, field, reflect.Zero(field.Type()))
-		} else {
-			switch field.Kind() {
-			case reflect.Struct:
-				err = TryCopyStructContext(ctx, field.Addr().Interface(), v, tags...)
-			default:
-				var (
-					vl any
-					ok = false
-				)
-				if setter, _ := field.Interface().(CastSetter); setter != nil {
-					err = setter.CastSet(ctx, v)
-					ok = true
-				} else if field.CanAddr() {
-					if setter, _ := field.Addr().Interface().(CastSetter); setter != nil {
-						err = setter.CastSet(ctx, v)
-						ok = true
+		switch {
+		case v == nil:
+			zero := reflect.Zero(field.Type())
+			if setter := f.castSetter(field); setter != nil && !f.isTime {
+				err = setter.CastSet(ctx, zero.Interface())
+			} else {
+				err = f.setValue(field, zero)
+			}
+		case field.Kind() == reflect.Struct:
+			err = TryCopyStructContext(ctx, field.Addr().Interface(), v, tags...)
+		default:
+			if setter := f.castSetter(field); setter != nil {
+				err = setter.CastSet(ctx, v)
+			} else {
+				var vl any
+				if vl, err = TryToTypeContext(ctx, v, field.Type(), tags...); err == nil {
+					val := reflect.ValueOf(vl)
+					if val.Kind() == reflect.Pointer && field.Kind() != reflect.Pointer {
+						val = val.Elem()
 					}
-				}
-				if !ok {
-					if vl, err = TryToTypeContext(ctx, v, field.Type(), tags...); err == nil {
-						val := reflect.ValueOf(vl)
-						if val.Kind() == reflect.Ptr && field.Kind() != reflect.Ptr {
-							val = val.Elem()
-						}
-						err = setFieldValueReflect(ctx, field, val)
-					}
+					err = f.setValue(field, val)
 				}
 			}
 		}
 
 		if err != nil {
-			err = wrapError(err, ft.Name)
-			break
+			return wrapError(err, f.name)
 		}
 	}
 
-	return err
+	return nil
 }
 
 // Struct convert any input type into the target structure
@@ -341,37 +326,13 @@ func setFieldValueNoCastSetter(ctx context.Context, field reflect.Value, value a
 		} else if len(autoCast) > 0 && autoCast[0] {
 			if nval, err := ReflectTryToTypeContext(ctx, vl, field.Type(), true); err == nil {
 				val := reflect.ValueOf(nval)
-				if val.Kind() == reflect.Ptr && field.Kind() != reflect.Ptr {
+				if val.Kind() == reflect.Pointer && field.Kind() != reflect.Pointer {
 					val = val.Elem()
 				}
 				field.Set(val)
 			} else {
 				return wrapError(ErrUnsupportedType, field.Type().String())
 			}
-		} else {
-			return wrapError(ErrUnsupportedType, field.Type().String())
-		}
-	}
-	return err
-}
-
-func setFieldValueReflect(ctx context.Context, field, value reflect.Value) (err error) {
-	switch field.Interface().(type) {
-	case time.Time, *time.Time:
-		err = setFieldTimeValue(field, value.Interface())
-	default:
-		if setter, _ := field.Interface().(CastSetter); setter != nil {
-			return setter.CastSet(ctx, value.Interface())
-		} else if field.CanAddr() {
-			if setter, _ := field.Addr().Interface().(CastSetter); setter != nil {
-				return setter.CastSet(ctx, value.Interface())
-			} else if field.Kind() == value.Kind() || field.Kind() == reflect.Interface {
-				field.Set(value)
-			} else {
-				return wrapError(ErrUnsupportedType, field.Type().String())
-			}
-		} else if field.Kind() == value.Kind() || field.Kind() == reflect.Interface {
-			field.Set(value)
 		} else {
 			return wrapError(ErrUnsupportedType, field.Type().String())
 		}
@@ -463,17 +424,20 @@ func timeFromFloat(f float64) (time.Time, error) {
 	return time.Unix(int64(sec), int64(math.Round(frac*1e9))), nil
 }
 
+// fieldNames returns the source keys a destination field is looked up by,
+// in priority order. It returns nil when the tag excludes the field ("-").
 func fieldNames(f reflect.StructField, tags ...string) []string {
-	if len(tags) > 0 {
-		names := fieldTagArr(f, tags[0])
-		switch names[0] {
-		case "", "-":
-			return []string{f.Name}
-		default:
-		}
-		return []string{names[0], f.Name}
+	if len(tags) == 0 {
+		return []string{f.Name}
 	}
-	return []string{f.Name, f.Name}
+	name, _, skip := fieldTagName(f, tags[0])
+	switch {
+	case skip:
+		return nil
+	case name == "-", name == f.Name:
+		return []string{f.Name}
+	}
+	return []string{name, f.Name}
 }
 
 func fieldNameFromTags(f reflect.StructField, tags ...string) (name string, omitempty bool) {
@@ -483,48 +447,56 @@ func fieldNameFromTags(f reflect.StructField, tags ...string) (name string, omit
 	return fieldName(f, tags[0])
 }
 
+// fieldName returns the key of the field for the given tag list and whether
+// it is marked omitempty. The name is empty when the tag excludes the field.
 func fieldName(f reflect.StructField, tag string) (name string, omitempty bool) {
-	names := fieldTagArr(f, tag)
-	name = names[0]
-	if len(names) > 1 && names[len(names)-1] == "omitempty" {
-		omitempty = true
-	}
-	if name == "" {
-		name = f.Name
-	}
+	name, omitempty, _ = fieldTagName(f, tag)
 	return name, omitempty
 }
 
-func fieldTagArr(f reflect.StructField, tag string) []string {
-	return strings.Split(fieldTag(f, tag), ",")
+// fieldTagName parses the field tag without allocating. skip reports
+// that the tag explicitly excludes the field (`json:"-"`).
+func fieldTagName(f reflect.StructField, tag string) (name string, omitempty, skip bool) {
+	raw := fieldTag(f, tag)
+	if raw == "" {
+		return "", false, true
+	}
+	name, opts, _ := strings.Cut(raw, ",")
+	omitempty = opts == "omitempty" || strings.HasSuffix(opts, ",omitempty")
+	if name == "" {
+		name = f.Name
+	}
+	return name, omitempty, false
 }
 
+// fieldTag returns the value of the first non-empty tag from the comma
+// separated tag list (or the default list), f.Name when there is none,
+// and "" when the field is excluded with "-".
 func fieldTag(f reflect.StructField, tag string) string {
 	if tag == "-" {
 		return f.Name
 	}
-	var (
-		fields string
-		tags   []string
-	)
-	if tag != "" {
-		tags = strings.Split(tag, ",")
+	var value string
+	if tag == "" {
+		for _, k := range fieldNameArr {
+			if value = f.Tag.Get(k); value != "" {
+				break
+			}
+		}
 	} else {
-		tags = fieldNameArr
-	}
-	for _, k := range tags {
-		fields = f.Tag.Get(k)
-		if fields != "" {
-			break
+		for rest := tag; rest != "" && value == ""; {
+			var k string
+			k, rest, _ = strings.Cut(rest, ",")
+			value = f.Tag.Get(k)
 		}
 	}
-	if fields != "" {
-		if fields == "-" {
-			return ""
-		}
-		return fields
+	switch value {
+	case "":
+		return f.Name
+	case "-":
+		return ""
 	}
-	return f.Name
+	return value
 }
 
 func fieldNameAndTags(f reflect.StructField, tags ...string) []string {
