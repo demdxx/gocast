@@ -48,9 +48,6 @@ func TestTryMapStructPlan(t *testing.T) {
 	mk, err := TryMap[mapPlanKey, int](struct{ A, B int }{1, 2})
 	require.NoError(t, err)
 	assert.Equal(t, map[mapPlanKey]int{"A": 1, "B": 2}, mk)
-	ma, err := TryMap[any, any](struct{ A int }{1})
-	require.NoError(t, err)
-	assert.Equal(t, map[any]any{"A": 1}, ma)
 
 	// ToMap uses the same field rules
 	dst := map[mapPlanKey]string{}

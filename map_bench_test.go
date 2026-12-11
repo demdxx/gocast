@@ -23,7 +23,7 @@ type mapBenchStruct struct {
 	Inner   mapBenchInner     `json:"inner"`
 	Attrs   map[string]string `json:"attrs"`
 	Secret  string            `json:"-"`
-	hidden  int // unexported fields are skipped
+	hidden  int               // unexported fields are skipped
 }
 
 var mapBenchSrc = mapBenchStruct{ID: 1, Name: "n", Age: 30, Score: 1.5, Active: true, Tags: []string{"a"},
