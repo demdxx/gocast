@@ -2,9 +2,11 @@ package gocast
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -107,8 +109,10 @@ func TestCastBasicFallsBack(t *testing.T) {
 	}
 	_, ok, _ := castBasic[regInt](5)
 	assert.False(t, ok)
-	_, ok, _ = castBasic[any](5)
-	assert.False(t, ok)
+	for _, in := range []any{struct{ A int }{1}, map[string]int{"a": 1}, []int{1}, [2]int{1, 2}, []byte("x"), new(any)} {
+		_, ok = castAny[any](in)
+		assert.False(t, ok, "%T", in)
+	}
 
 	assert.Equal(t, "stringer", Cast[string](castFastStringer(1)))
 	assert.Equal(t, regInt(7), Cast[regInt]("7"))
@@ -149,4 +153,30 @@ func BenchmarkTryCastBasic(b *testing.B) {
 			_, _ = TryMap[string, string](src)
 		}
 	})
+}
+
+func TestCastBasicAnyMatchesReflect(t *testing.T) {
+	var (
+		n           = 5
+		anyVal  any = 7
+		nilPtr  *int
+		stringV = castFastStringer(3)
+	)
+	inputs := append([]any{}, castFastInputs...)
+	inputs = append(inputs, &n, &anyVal, nilPtr, stringV, regInt(4), regStr("s"), time.Second,
+		errors.New("e"), make(chan int), struct{ A int }{1}, map[string]int{"a": 1}, []int{1}, [2]int{1, 2})
+	for _, in := range inputs {
+		want, wantErr := castViaReflect[any](in)
+		got, err := TryCast[any](in)
+		name := fmt.Sprintf("%T(%v)", in, in)
+		assert.Equal(t, wantErr, err, name)
+		if f, ok := want.(float64); ok && math.IsNaN(f) {
+			assert.True(t, math.IsNaN(got.(float64)), name)
+			continue
+		}
+		assert.Equal(t, want, got, name)
+		if _, isFast := castAny[any](in); isFast {
+			assert.True(t, sameValue(in, got) || in == nil, "fast path must return the input: %s", name)
+		}
+	}
 }

@@ -37,6 +37,21 @@ func TryMapCopyContext[K comparable, V any](ctx context.Context, dst map[K]V, sr
 		}
 		return wrapError(ErrInvalidParams, "TryMapCopyContext `source` parameter is nil")
 	}
+	if m, ok := src.(map[K]any); ok {
+		// Common case (decoded JSON): no reflection and no key boxing.
+		for k, v := range m {
+			var err error
+			if recursive {
+				dst[k], err = TryCastRecursiveContext[V](ctx, v, tags...)
+			} else {
+				dst[k], err = TryCastContext[V](ctx, v, tags...)
+			}
+			if err != nil {
+				return wrapError(err, `"`+Str(k)+`" map key`)
+			}
+		}
+		return nil
+	}
 	var (
 		srcVal  = reflectTarget(reflect.ValueOf(src))
 		srcType = srcVal.Type()
@@ -45,7 +60,12 @@ func TryMapCopyContext[K comparable, V any](ctx context.Context, dst map[K]V, sr
 	case reflect.Map:
 		for it := srcVal.MapRange(); it.Next(); {
 			k, field := it.Key(), it.Value()
-			key, err := TryCast[K](k.Interface())
+			kv := k.Interface()
+			key, ok := kv.(K)
+			var err error
+			if !ok {
+				key, err = TryCast[K](kv)
+			}
 			if err == nil {
 				if recursive {
 					dst[key], err = TryCastRecursiveContext[V](ctx, field.Interface(), tags...)
@@ -58,29 +78,26 @@ func TryMapCopyContext[K comparable, V any](ctx context.Context, dst map[K]V, sr
 			}
 		}
 	case reflect.Struct:
-		for i := 0; i < srcVal.NumField(); i++ {
-			sf := srcType.Field(i)
-			if !sf.IsExported() {
-				continue
-			}
-			name, omitempty := fieldNameFromTags(sf, tags...)
-			if len(name) > 0 {
-				key, err := TryCast[K](name)
-				if err != nil {
+		for _, f := range structMapPlan(srcType, tags) {
+			key, ok := any(f.name).(K)
+			if !ok {
+				var err error
+				if key, err = TryCast[K](f.name); err != nil {
 					return err
 				}
-				field := srcVal.Field(i)
-				fl := getValue(field.Interface())
-				if !omitempty || !IsEmpty(fl) {
-					if recursive {
-						dst[key], err = TryCastRecursiveContext[V](ctx, fl, tags...)
-					} else {
-						dst[key], err = TryCastContext[V](ctx, fl, tags...)
-					}
-					if err != nil {
-						return wrapError(err, "`"+name+"` struct key")
-					}
-				} // end if !omitempty || !IsEmpty(fl)
+			}
+			fl := getValue(srcVal.Field(f.index).Interface())
+			if f.omitempty && IsEmpty(fl) {
+				continue
+			}
+			var err error
+			if recursive {
+				dst[key], err = TryCastRecursiveContext[V](ctx, fl, tags...)
+			} else {
+				dst[key], err = TryCastContext[V](ctx, fl, tags...)
+			}
+			if err != nil {
+				return wrapError(err, "`"+f.name+"` struct key")
 			}
 		}
 	default:
@@ -137,25 +154,18 @@ func ToMapContext(ctx context.Context, dst, src any, recursive bool, tags ...str
 				}
 			}
 		case reflect.Struct:
-			for i := 0; i < srcVal.NumField(); i++ {
-				sf := srcType.Field(i)
-				if !sf.IsExported() {
+			for _, f := range structMapPlan(srcType, tags) {
+				fl := getValue(srcVal.Field(f.index).Interface())
+				if f.omitempty && IsEmpty(fl) {
 					continue
 				}
-				name, omitempty := fieldNameFromTags(sf, tags...)
-				if len(name) > 0 {
-					field := srcVal.Field(i)
-					fl := getValue(field.Interface())
-					if !omitempty || !IsEmpty(fl) {
-						if recursive {
-							dest[name], err = mapDestValue(fl, destType, recursive, tags...)
-							if err != nil {
-								return wrapError(err, "`"+name+"` value")
-							}
-						} else {
-							dest[name] = fl
-						}
-					} // end if !omitempty || !IsEmpty(fl)
+				if recursive {
+					dest[f.name], err = mapDestValue(fl, destType, recursive, tags...)
+					if err != nil {
+						return wrapError(err, "`"+f.name+"` value")
+					}
+				} else {
+					dest[f.name] = fl
 				}
 			}
 		default:
@@ -186,27 +196,20 @@ func ToMapContext(ctx context.Context, dst, src any, recursive bool, tags ...str
 					destVal.SetMapIndex(reflect.ValueOf(keyVal), reflect.ValueOf(val))
 				}
 			case reflect.Struct:
-				for i := 0; i < srcVal.NumField(); i++ {
-					sf := srcType.Field(i)
-					if !sf.IsExported() {
+				for _, f := range structMapPlan(srcType, tags) {
+					flVal := reflectTarget(srcVal.Field(f.index))
+					if f.omitempty && IsEmpty(getValue(flVal.Interface())) {
 						continue
 					}
-					name, omitempty := fieldNameFromTags(sf, tags...)
-					if len(name) > 0 {
-						flVal := reflectTarget(srcVal.Field(i))
-						fl := getValue(flVal.Interface())
-						if !omitempty || !IsEmpty(fl) {
-							keyVal, err := TryToType(name, keyType)
-							if err != nil {
-								return wrapError(err, name)
-							}
-							val, err := ReflectTryToTypeContext(ctx, flVal, elemType, recursive, tags...)
-							if err != nil {
-								return wrapError(err, "`"+name+"` value")
-							}
-							destVal.SetMapIndex(reflect.ValueOf(keyVal), reflect.ValueOf(val))
-						}
-					} // end if
+					keyVal, err := TryToType(f.name, keyType)
+					if err != nil {
+						return wrapError(err, f.name)
+					}
+					val, err := ReflectTryToTypeContext(ctx, flVal, elemType, recursive, tags...)
+					if err != nil {
+						return wrapError(err, "`"+f.name+"` value")
+					}
+					destVal.SetMapIndex(reflect.ValueOf(keyVal), reflect.ValueOf(val))
 				}
 			default:
 				err = wrapError(ErrUnsupportedSourceType, srcType.String())
@@ -225,7 +228,7 @@ func TryMapFrom[K comparable, V any](src any, recursive bool, tags ...string) (m
 
 // TryMapFrom source creates new map to convert
 func TryMapFromContext[K comparable, V any](ctx context.Context, src any, recursive bool, tags ...string) (map[K]V, error) {
-	dst := make(map[K]V)
+	dst := make(map[K]V, mapSizeHint(src))
 	err := TryMapCopyContext(ctx, dst, src, recursive, tags...)
 	return dst, err
 }
@@ -321,4 +324,16 @@ func mapDestValue(fl any, destType reflect.Type, recursive bool, tags ...string)
 		return v, nil
 	}
 	return fl, nil
+}
+
+// mapSizeHint returns the number of entries a map built from src will
+// likely have: the length of a map or the number of fields of a struct.
+func mapSizeHint(src any) int {
+	switch v := reflectTarget(reflect.ValueOf(src)); v.Kind() {
+	case reflect.Map:
+		return v.Len()
+	case reflect.Struct:
+		return v.NumField()
+	}
+	return 0
 }
