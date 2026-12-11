@@ -43,8 +43,8 @@ func TryMapCopyContext[K comparable, V any](ctx context.Context, dst map[K]V, sr
 	)
 	switch srcType.Kind() {
 	case reflect.Map:
-		for _, k := range srcVal.MapKeys() {
-			field := srcVal.MapIndex(k)
+		for it := srcVal.MapRange(); it.Next(); {
+			k, field := it.Key(), it.Value()
 			key, err := TryCast[K](k.Interface())
 			if err == nil {
 				if recursive {
@@ -125,8 +125,8 @@ func ToMapContext(ctx context.Context, dst, src any, recursive bool, tags ...str
 	case map[any]any:
 		switch srcType.Kind() {
 		case reflect.Map:
-			for _, k := range srcVal.MapKeys() {
-				field := srcVal.MapIndex(k)
+			for it := srcVal.MapRange(); it.Next(); {
+				k, field := it.Key(), it.Value()
 				if recursive {
 					dest[k.Interface()], err = mapDestValue(field.Interface(), destType, recursive, tags...)
 					if err != nil {
@@ -172,12 +172,13 @@ func ToMapContext(ctx context.Context, dst, src any, recursive bool, tags ...str
 			elemType := destType.Elem()
 			switch srcType.Kind() {
 			case reflect.Map:
-				for _, k := range srcVal.MapKeys() {
+				for it := srcVal.MapRange(); it.Next(); {
+					k := it.Key()
 					keyVal, err := ReflectTryToTypeContext(ctx, k, keyType, recursive, tags...)
 					if err != nil {
 						return wrapError(err, Str(k.Interface()))
 					}
-					mapVal := reflectTarget(srcVal.MapIndex(k))
+					mapVal := reflectTarget(it.Value())
 					val, err := ReflectTryToTypeContext(ctx, mapVal, elemType, recursive, tags...)
 					if err != nil {
 						return wrapError(err, "`"+Str(k.Interface())+"` value")
@@ -293,18 +294,6 @@ func IsMap(v any) bool {
 ///////////////////////////////////////////////////////////////////////////////
 /// MARK: Helpers
 ///////////////////////////////////////////////////////////////////////////////
-
-func reflectMapValueByStringKeys(src reflect.Value, keys []string) any {
-	mKeys := src.MapKeys()
-	for _, key := range keys {
-		for _, mKey := range mKeys {
-			if Str(mKey.Interface()) == key {
-				return src.MapIndex(mKey).Interface()
-			}
-		}
-	}
-	return nil
-}
 
 func mapDestValue(fl any, destType reflect.Type, recursive bool, tags ...string) (any, error) {
 	field := reflect.ValueOf(fl)
